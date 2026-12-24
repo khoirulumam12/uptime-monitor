@@ -8,6 +8,7 @@ import (
 	"time"
 	"uptime-monitor/config"
 	"uptime-monitor/models"
+	"uptime-monitor/notifier"
 )
 
 type CheckResult struct {
@@ -59,8 +60,17 @@ func CheckOne(m models.Monitor) CheckResult {
 	return res
 }
 
-// SaveResult menyimpan riwayat ke check_logs dan memperbarui status terakhir di monitors
+// SaveResult menyimpan riwayat ke check_logs, memperbarui status terakhir, dan memicu alert bila berubah
 func SaveResult(res CheckResult) {
+	var prevStatus, targetURL string
+	prevErr := config.DB.QueryRow(
+		"SELECT status_terakhir, url FROM monitors WHERE id = ?",
+		res.MonitorID,
+	).Scan(&prevStatus, &targetURL)
+	if prevErr != nil {
+		log.Printf("[CHECKER] Gagal membaca status sebelumnya monitor %d: %v", res.MonitorID, prevErr)
+	}
+
 	errMsg := sql.NullString{
 		String: res.ErrorMessage,
 		Valid:  res.ErrorMessage != "",
@@ -86,9 +96,27 @@ func SaveResult(res CheckResult) {
 	}
 
 	log.Printf("[CHECKER] %s -> %s (%d | %dms)", res.Nama, res.Status, res.HTTPCode, res.ResponseTimeMs)
+
+	// Kirim notifikasi hanya saat transisi status agar tidak spam
+	if prevErr == nil && prevStatus != res.Status {
+		isDownAlert := res.Status == "DOWN"
+		isRecoveredAlert := prevStatus == "DOWN" && res.Status == "UP"
+
+		if isDownAlert || isRecoveredAlert {
+			go notifier.SendAlert(
+				res.Nama,
+				targetURL,
+				prevStatus,
+				res.Status,
+				res.HTTPCode,
+				res.ResponseTimeMs,
+				res.ErrorMessage,
+			)
+		}
+	}
 }
 
-// CheckNow menjalankan pengecekan langsung untuk 1 monitor (dipakai saat tambah baru / tombol cek)
+// CheckNow menjalankan pengecekan langsung untuk 1 monitor
 func CheckNow(monitorID int) (*CheckResult, error) {
 	var m models.Monitor
 	err := config.DB.QueryRow(
@@ -107,6 +135,11 @@ func CheckNow(monitorID int) (*CheckResult, error) {
 // Start menjalankan background scheduler dengan Goroutine dan Channel
 func Start() {
 	log.Println("[CHECKER] Background monitor dimulai...")
+	if notifier.IsConfigured() {
+		log.Println("[CHECKER] Notifikasi Telegram aktif")
+	} else {
+		log.Println("[CHECKER] Notifikasi Telegram nonaktif (set TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID)")
+	}
 
 	results := make(chan CheckResult, 100)
 
