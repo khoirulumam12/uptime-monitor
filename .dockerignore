@@ -1,0 +1,9 @@
+.git
+.gitignore
+.env
+.env.*
+*.exe
+uptime-monitor
+docs
+README.md
+.vscode

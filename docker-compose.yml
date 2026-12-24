@@ -1,0 +1,45 @@
+services:
+  db:
+    image: mysql:8.0
+    container_name: uptime-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-rootpassword}
+      MYSQL_DATABASE: ${DB_NAME:-db_uptime_monitor}
+      TZ: Asia/Jakarta
+    # Port host 3307 dipakai agar tidak bentrok dengan MySQL XAMPP di 3306
+    ports:
+      - "3307:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./database.sql:/docker-entrypoint-initdb.d/database.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 15s
+
+  app:
+    build: .
+    container_name: uptime-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      APP_ADDR: ":8080"
+      GIN_MODE: release
+      TZ: Asia/Jakarta
+      DB_HOST: db
+      DB_PORT: "3306"
+      DB_USER: root
+      DB_PASS: ${DB_ROOT_PASSWORD:-rootpassword}
+      DB_NAME: ${DB_NAME:-db_uptime_monitor}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+
+volumes:
+  mysql_data:

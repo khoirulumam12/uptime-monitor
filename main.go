@@ -61,14 +61,19 @@ func main() {
 		api.POST("/monitors/:id/check", handlers.CheckMonitorNow)
 	}
 
+	addr := os.Getenv("APP_ADDR")
+	if addr == "" {
+		addr = "localhost:8080"
+	}
+
 	srv := &http.Server{
-		Addr:    "localhost:8080",
+		Addr:    addr,
 		Handler: r,
 	}
 
 	// Jalankan HTTP server di Goroutine terpisah agar main bisa menunggu sinyal shutdown
 	go func() {
-		log.Println("Server berjalan di http://localhost:8080 (tekan Ctrl+C untuk berhenti)")
+		log.Printf("Server berjalan di %s (tekan Ctrl+C untuk berhenti)", addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("Gagal menjalankan server: %v", err)
 		}
