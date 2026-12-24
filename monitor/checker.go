@@ -1,10 +1,12 @@
 package monitor
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 	"uptime-monitor/config"
 	"uptime-monitor/models"
@@ -25,15 +27,20 @@ var httpClient = &http.Client{
 	Timeout: 10 * time.Second,
 }
 
-// CheckOne melakukan HTTP GET ke satu target dan mengukur response time
+// CheckOne melakukan HTTP GET ke satu target tanpa context pembatalan
 func CheckOne(m models.Monitor) CheckResult {
+	return CheckOneWithContext(context.Background(), m)
+}
+
+// CheckOneWithContext melakukan HTTP GET yang bisa dibatalkan saat server shutdown
+func CheckOneWithContext(ctx context.Context, m models.Monitor) CheckResult {
 	res := CheckResult{
 		MonitorID: m.ID,
 		Nama:      m.Nama,
 		Status:    "DOWN",
 	}
 
-	req, err := http.NewRequest(http.MethodGet, m.URL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.URL, nil)
 	if err != nil {
 		res.ErrorMessage = truncateMsg(err.Error())
 		return res
@@ -132,8 +139,8 @@ func CheckNow(monitorID int) (*CheckResult, error) {
 	return &res, nil
 }
 
-// Start menjalankan background scheduler dengan Goroutine dan Channel
-func Start() {
+// Start menjalankan background scheduler dan berhenti rapi saat ctx dibatalkan
+func Start(ctx context.Context) {
 	log.Println("[CHECKER] Background monitor dimulai...")
 	if notifier.IsConfigured() {
 		log.Println("[CHECKER] Notifikasi Telegram aktif")
@@ -143,33 +150,56 @@ func Start() {
 
 	results := make(chan CheckResult, 100)
 
-	// Consumer goroutine: menerima hasil dari Channel dan menyimpan ke MySQL
+	var consumerWG sync.WaitGroup
+	consumerWG.Add(1)
 	go func() {
+		defer consumerWG.Done()
 		for res := range results {
 			SaveResult(res)
 		}
 	}()
 
+	var workerWG sync.WaitGroup
 	lastRun := make(map[int]time.Time)
 
 	// Pengecekan pertama langsung dijalankan saat server menyala
-	runDueChecks(lastRun, results)
+	runDueChecks(ctx, lastRun, results, &workerWG)
 
 	// Scheduler mengecek tiap 5 detik target mana yang sudah jatuh tempo
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
-	for range ticker.C {
-		runDueChecks(lastRun, results)
+loop:
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("[CHECKER] Sinyal berhenti diterima, menunggu pengecekan aktif selesai...")
+			break loop
+		case <-ticker.C:
+			runDueChecks(ctx, lastRun, results, &workerWG)
+		}
 	}
+
+	// Urutan wajib: tunggu semua worker selesai -> tutup channel -> tunggu consumer selesai
+	workerWG.Wait()
+	close(results)
+	consumerWG.Wait()
+	log.Println("[CHECKER] Background monitor berhenti dengan rapi")
 }
 
-func runDueChecks(lastRun map[int]time.Time, results chan<- CheckResult) {
-	rows, err := config.DB.Query(
+func runDueChecks(ctx context.Context, lastRun map[int]time.Time, results chan<- CheckResult, workerWG *sync.WaitGroup) {
+	if ctx.Err() != nil {
+		return
+	}
+
+	rows, err := config.DB.QueryContext(
+		ctx,
 		"SELECT id, nama, url, interval_detik, is_active FROM monitors WHERE is_active = 1",
 	)
 	if err != nil {
-		log.Printf("[CHECKER] Gagal membaca daftar monitor: %v", err)
+		if ctx.Err() == nil {
+			log.Printf("[CHECKER] Gagal membaca daftar monitor: %v", err)
+		}
 		return
 	}
 	defer rows.Close()
@@ -188,7 +218,9 @@ func runDueChecks(lastRun map[int]time.Time, results chan<- CheckResult) {
 	}
 
 	if err := rows.Err(); err != nil {
-		log.Printf("[CHECKER] Error membaca baris monitor: %v", err)
+		if ctx.Err() == nil {
+			log.Printf("[CHECKER] Error membaca baris monitor: %v", err)
+		}
 		return
 	}
 
@@ -200,13 +232,24 @@ func runDueChecks(lastRun map[int]time.Time, results chan<- CheckResult) {
 	}
 
 	for _, m := range active {
+		if ctx.Err() != nil {
+			return
+		}
+
 		last, pernah := lastRun[m.ID]
 		if !pernah || time.Since(last) >= time.Duration(m.IntervalDetik)*time.Second {
 			lastRun[m.ID] = time.Now()
 
-			// Luncurkan 1 Goroutine per target secara paralel
+			workerWG.Add(1)
 			go func(target models.Monitor) {
-				results <- CheckOne(target)
+				defer workerWG.Done()
+				res := CheckOneWithContext(ctx, target)
+
+				// Hindari log DOWN palsu atau alert Telegram akibat request dibatalkan saat shutdown
+				if ctx.Err() != nil && res.Status == "DOWN" {
+					return
+				}
+				results <- res
 			}(m)
 		}
 	}

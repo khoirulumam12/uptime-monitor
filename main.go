@@ -1,7 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 	"uptime-monitor/config"
 	"uptime-monitor/handlers"
 	"uptime-monitor/monitor"
@@ -11,9 +18,24 @@ import (
 
 func main() {
 	config.ConnectDB()
+	defer func() {
+		if err := config.DB.Close(); err != nil {
+			log.Printf("Gagal menutup koneksi database: %v", err)
+		} else {
+			log.Println("Koneksi database ditutup dengan rapi")
+		}
+	}()
 
-	// Jalankan background checker dengan Goroutine (tidak memblokir server web)
-	go monitor.Start()
+	// Tangkap sinyal Ctrl+C (SIGINT) atau stop dari OS/Docker (SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// Jalankan background checker dengan Goroutine yang bisa berhenti rapi
+	checkerDone := make(chan struct{})
+	go func() {
+		defer close(checkerDone)
+		monitor.Start(ctx)
+	}()
 
 	r := gin.Default()
 	_ = r.SetTrustedProxies(nil)
@@ -39,7 +61,34 @@ func main() {
 		api.POST("/monitors/:id/check", handlers.CheckMonitorNow)
 	}
 
-	if err := r.Run("localhost:8080"); err != nil {
-		panic(err)
+	srv := &http.Server{
+		Addr:    "localhost:8080",
+		Handler: r,
 	}
+
+	// Jalankan HTTP server di Goroutine terpisah agar main bisa menunggu sinyal shutdown
+	go func() {
+		log.Println("Server berjalan di http://localhost:8080 (tekan Ctrl+C untuk berhenti)")
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("Gagal menjalankan server: %v", err)
+		}
+	}()
+
+	// Tunggu sinyal berhenti
+	<-ctx.Done()
+	stop() // Jika Ctrl+C ditekan lagi, kembalikan ke perilaku force stop bawaan OS
+	log.Println("Sinyal shutdown diterima, menghentikan server...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("Server berhenti paksa: %v", err)
+	} else {
+		log.Println("Server HTTP berhenti dengan rapi")
+	}
+
+	// Tunggu background checker selesai sebelum defer menutup koneksi database
+	<-checkerDone
+	log.Println("Aplikasi selesai dihentikan.")
 }
