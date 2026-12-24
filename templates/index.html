@@ -1,0 +1,789 @@
+<!DOCTYPE html>
+<html lang="id" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Uptime & API Monitor</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Cpath d='M5 17h5l3-7 4 12 3-5h7' stroke='%2310b981' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E"
+  />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body {
+      background-color: #090e1a;
+      background-image: radial-gradient(circle at 15% 10%, rgba(16, 185, 129, 0.08), transparent 35%),
+                        radial-gradient(circle at 85% 0%, rgba(56, 189, 248, 0.08), transparent 35%);
+    }
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.2); }
+    }
+    .pulse-dot { animation: pulseDot 1.8s ease-in-out infinite; }
+    .spin { animation: spin 0.8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .glass {
+      background: rgba(15, 23, 42, 0.72);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+    }
+  </style>
+</head>
+<body class="min-h-screen text-slate-100 antialiased">
+  <div class="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
+
+    <!-- Header -->
+    <header class="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div class="flex items-center gap-3.5">
+        <div class="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-500/15 ring-1 ring-emerald-500/30">
+          <svg class="h-6 w-6 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 12h4l3-7 4 14 3-7h4" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="text-xl font-bold tracking-tight text-white sm:text-2xl">Uptime &amp; API Monitor</h1>
+          <p class="text-xs text-slate-400 sm:text-sm">Pemantauan layanan otomatis dengan Go &amp; Goroutine</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2.5">
+        <button
+          id="autoRefreshBtn"
+          type="button"
+          class="inline-flex items-center gap-2 rounded-lg border border-slate-700/80 bg-slate-900/70 px-3 py-2 text-xs font-medium text-slate-300 transition hover:border-slate-500 hover:text-white"
+        >
+          <span id="autoDot" class="h-2 w-2 rounded-full bg-emerald-400 pulse-dot"></span>
+          <span id="autoText">Auto: 10s</span>
+        </button>
+
+        <button
+          id="refreshNowBtn"
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/70 px-3 py-2 text-xs font-medium text-slate-300 transition hover:border-slate-500 hover:text-white"
+          title="Muat ulang data"
+        >
+          <svg id="refreshIcon" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h5M20 20v-5h-5M5.64 18.36A9 9 0 0018.36 5.64L20 7M4 17l1.64-1.36" />
+          </svg>
+          Refresh
+        </button>
+
+        <button
+          id="addMonitorBtn"
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400"
+        >
+          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4" />
+          </svg>
+          Tambah Monitor
+        </button>
+      </div>
+    </header>
+
+    <!-- Overall Status Banner -->
+    <div id="statusBanner" class="glass mb-6 flex flex-col gap-2 rounded-2xl px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+      <div class="flex items-center gap-3">
+        <span id="bannerDot" class="h-3 w-3 rounded-full bg-slate-500"></span>
+        <span id="bannerTitle" class="text-sm font-semibold text-slate-200 sm:text-base">Memuat status layanan...</span>
+      </div>
+      <span id="lastUpdated" class="text-xs text-slate-400">Terakhir diperbarui: -</span>
+    </div>
+
+    <!-- Summary Cards -->
+    <section class="mb-7 grid grid-cols-2 gap-3.5 lg:grid-cols-4">
+      <div class="glass rounded-2xl p-4">
+        <p class="text-xs font-medium text-slate-400">Total Monitor</p>
+        <p id="statTotal" class="mt-1.5 text-2xl font-bold text-white">-</p>
+        <p id="statSubTotal" class="mt-1 text-xs text-slate-500">-</p>
+      </div>
+      <div class="glass rounded-2xl p-4">
+        <p class="text-xs font-medium text-slate-400">Online / Offline</p>
+        <p class="mt-1.5 text-2xl font-bold">
+          <span id="statUp" class="text-emerald-400">-</span>
+          <span class="mx-1 text-base font-normal text-slate-600">/</span>
+          <span id="statDown" class="text-rose-400">-</span>
+        </p>
+        <p id="statSubState" class="mt-1 text-xs text-slate-500">-</p>
+      </div>
+      <div class="glass rounded-2xl p-4">
+        <p class="text-xs font-medium text-slate-400">Rata-rata Uptime</p>
+        <p id="statUptime" class="mt-1.5 text-2xl font-bold text-sky-400">-</p>
+        <p class="mt-1 text-xs text-slate-500">Dari seluruh riwayat cek</p>
+      </div>
+      <div class="glass rounded-2xl p-4">
+        <p class="text-xs font-medium text-slate-400">Rata-rata Latency</p>
+        <p id="statLatency" class="mt-1.5 text-2xl font-bold text-amber-300">-</p>
+        <p class="mt-1 text-xs text-slate-500">Layanan aktif yang UP</p>
+      </div>
+    </section>
+
+    <!-- Filter & Search -->
+    <section class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div id="filterTabs" class="inline-flex flex-wrap gap-1.5 rounded-xl bg-slate-900/80 p-1 ring-1 ring-slate-800">
+        <button data-filter="ALL" class="filter-tab rounded-lg bg-slate-700 px-3 py-1.5 text-xs font-semibold text-white transition">Semua</button>
+        <button data-filter="UP" class="filter-tab rounded-lg px-3 py-1.5 text-xs font-medium text-slate-400 transition hover:text-white">UP</button>
+        <button data-filter="DOWN" class="filter-tab rounded-lg px-3 py-1.5 text-xs font-medium text-slate-400 transition hover:text-white">DOWN</button>
+        <button data-filter="PAUSED" class="filter-tab rounded-lg px-3 py-1.5 text-xs font-medium text-slate-400 transition hover:text-white">Dijeda</button>
+      </div>
+
+      <div class="relative w-full sm:w-64">
+        <svg class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11A6 6 0 115 11a6 6 0 0112 0z" />
+        </svg>
+        <input
+          id="searchInput"
+          type="text"
+          placeholder="Cari nama atau URL..."
+          class="w-full rounded-xl border border-slate-800 bg-slate-900/80 py-2 pl-9 pr-3 text-xs text-slate-100 placeholder-slate-500 outline-none transition focus:border-emerald-500/60"
+        />
+      </div>
+    </section>
+
+    <!-- Monitor List -->
+    <main id="monitorList" class="space-y-3"></main>
+
+    <!-- Footer -->
+    <footer class="mt-10 border-t border-slate-800/70 pt-5 text-center text-xs text-slate-500">
+      Dibangun dengan Go (Gin) + MySQL + Goroutine Background Worker
+    </footer>
+  </div>
+
+  <!-- Modal Tambah / Edit Monitor -->
+  <div id="formModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+    <div class="glass w-full max-w-md rounded-2xl p-6 shadow-2xl">
+      <div class="mb-5 flex items-center justify-between">
+        <h2 id="formModalTitle" class="text-base font-bold text-white">Tambah Monitor Baru</h2>
+        <button id="closeFormModal" type="button" class="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+          <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <div id="formError" class="mb-4 hidden rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"></div>
+
+      <form id="monitorForm" class="space-y-4">
+        <input id="inputId" type="hidden" />
+        <input id="inputActive" type="hidden" value="true" />
+
+        <div>
+          <label for="inputNama" class="mb-1.5 block text-xs font-medium text-slate-300">Nama Layanan</label>
+          <input
+            id="inputNama"
+            type="text"
+            required
+            minlength="2"
+            maxlength="100"
+            placeholder="Contoh: API Produksi"
+            class="w-full rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-sm text-white outline-none focus:border-emerald-500"
+          />
+        </div>
+
+        <div>
+          <label for="inputURL" class="mb-1.5 block text-xs font-medium text-slate-300">URL Target (http/https)</label>
+          <input
+            id="inputURL"
+            type="url"
+            required
+            placeholder="https://example.com/health"
+            class="w-full rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-sm text-white outline-none focus:border-emerald-500"
+          />
+        </div>
+
+        <div>
+          <label for="inputInterval" class="mb-1.5 block text-xs font-medium text-slate-300">Interval Cek (detik)</label>
+          <input
+            id="inputInterval"
+            type="number"
+            required
+            min="10"
+            max="3600"
+            value="30"
+            class="w-full rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-sm text-white outline-none focus:border-emerald-500"
+          />
+          <p class="mt-1 text-[11px] text-slate-500">Minimal 10 detik, maksimal 3600 detik (1 jam).</p>
+        </div>
+
+        <div class="flex items-center justify-end gap-2.5 pt-2">
+          <button id="cancelFormBtn" type="button" class="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800">
+            Batal
+          </button>
+          <button id="submitFormBtn" type="submit" class="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60">
+            Simpan Monitor
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Riwayat Log -->
+  <div id="logsModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+    <div class="glass flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl p-6 shadow-2xl">
+      <div class="mb-4 flex items-start justify-between gap-4">
+        <div class="min-w-0">
+          <h2 id="logsModalTitle" class="truncate text-base font-bold text-white">Riwayat Pengecekan</h2>
+          <p id="logsModalSubtitle" class="truncate text-xs text-slate-400"></p>
+        </div>
+        <button id="closeLogsModal" type="button" class="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white">
+          <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Mini Response Time Chart -->
+      <div id="logsChartWrap" class="mb-4 hidden rounded-xl border border-slate-800 bg-slate-900/60 p-3">
+        <div class="mb-2 flex items-center justify-between text-[11px] text-slate-400">
+          <span>Grafik Latency (30 cek terakhir, kiri = lama → kanan = baru)</span>
+          <span id="logsMaxLatency">Max: -</span>
+        </div>
+        <div id="logsChart" class="flex h-16 items-end gap-1"></div>
+      </div>
+
+      <div class="overflow-y-auto rounded-xl border border-slate-800">
+        <table class="w-full text-left text-xs">
+          <thead class="sticky top-0 bg-slate-900 text-slate-400">
+            <tr>
+              <th class="px-3 py-2.5 font-medium">Waktu</th>
+              <th class="px-3 py-2.5 font-medium">Status</th>
+              <th class="px-3 py-2.5 font-medium">HTTP</th>
+              <th class="px-3 py-2.5 font-medium">Latency</th>
+              <th class="px-3 py-2.5 font-medium">Keterangan</th>
+            </tr>
+          </thead>
+          <tbody id="logsTableBody" class="divide-y divide-slate-800/80 text-slate-300"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="pointer-events-none fixed bottom-5 right-5 z-[60] hidden rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl"></div>
+
+  <script>
+    const AUTO_REFRESH_SECONDS = 10;
+
+    let monitorsCache = [];
+    let currentFilter = "ALL";
+    let searchQuery = "";
+    let autoRefreshOn = true;
+    let countdown = AUTO_REFRESH_SECONDS;
+    let toastTimer = null;
+
+    function escapeHTML(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function safeURL(raw) {
+      try {
+        const u = new URL(raw);
+        return u.protocol === "http:" || u.protocol === "https:" ? u.href : "#";
+      } catch {
+        return "#";
+      }
+    }
+
+    function formatTime(iso) {
+      if (!iso) return "Belum dicek";
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return "-";
+      return d.toLocaleString("id-ID", {
+        day: "2-digit",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+    }
+
+    function latencyColor(ms) {
+      if (ms <= 0) return "text-slate-500";
+      if (ms < 300) return "text-emerald-400";
+      if (ms < 800) return "text-amber-300";
+      return "text-rose-400";
+    }
+
+    function showToast(msg, type = "ok") {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.className = "fixed bottom-5 right-5 z-[60] rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl " + (
+        type === "err"
+          ? "border-rose-500/40 bg-rose-950/90 text-rose-200"
+          : "border-emerald-500/40 bg-slate-900/95 text-emerald-300"
+      );
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        el.classList.add("hidden");
+      }, 3200);
+    }
+
+    function renderSummary(summary) {
+      document.getElementById("statTotal").textContent = summary.total ?? 0;
+      document.getElementById("statSubTotal").textContent = `${summary.paused ?? 0} dijeda`;
+      document.getElementById("statUp").textContent = summary.up ?? 0;
+      document.getElementById("statDown").textContent = summary.down ?? 0;
+      document.getElementById("statSubState").textContent = `${summary.pending ?? 0} menunggu cek pertama`;
+      document.getElementById("statUptime").textContent = `${Number(summary.avg_uptime ?? 0).toFixed(2)}%`;
+      document.getElementById("statLatency").textContent = `${summary.avg_response_ms ?? 0} ms`;
+
+      const dot = document.getElementById("bannerDot");
+      const title = document.getElementById("bannerTitle");
+      if ((summary.total ?? 0) === 0) {
+        dot.className = "h-3 w-3 rounded-full bg-slate-500";
+        title.textContent = "Belum ada layanan yang dipantau";
+      } else if ((summary.down ?? 0) > 0) {
+        dot.className = "h-3 w-3 rounded-full bg-rose-500 pulse-dot";
+        title.textContent = `${summary.down} layanan sedang mengalami gangguan (DOWN)`;
+      } else if ((summary.pending ?? 0) > 0 && (summary.up ?? 0) === 0) {
+        dot.className = "h-3 w-3 rounded-full bg-amber-400 pulse-dot";
+        title.textContent = "Menunggu hasil pengecekan pertama...";
+      } else {
+        dot.className = "h-3 w-3 rounded-full bg-emerald-400 pulse-dot";
+        title.textContent = "Semua layanan aktif berjalan normal";
+      }
+
+      document.getElementById("lastUpdated").textContent =
+        "Terakhir diperbarui: " + new Date().toLocaleTimeString("id-ID");
+    }
+
+    function statusMeta(m) {
+      if (!m.is_active) {
+        return {
+          label: "DIJEDA",
+          badge: "border-slate-600/50 bg-slate-800/80 text-slate-300",
+          dot: "bg-slate-400",
+          bar: "bg-slate-500",
+        };
+      }
+      if (m.status_terakhir === "UP") {
+        return {
+          label: "UP",
+          badge: "border-emerald-500/35 bg-emerald-500/15 text-emerald-300",
+          dot: "bg-emerald-400 pulse-dot",
+          bar: "bg-emerald-500",
+        };
+      }
+      if (m.status_terakhir === "DOWN") {
+        return {
+          label: "DOWN",
+          badge: "border-rose-500/35 bg-rose-500/15 text-rose-300",
+          dot: "bg-rose-400 pulse-dot",
+          bar: "bg-rose-500",
+        };
+      }
+      return {
+        label: "PENDING",
+        badge: "border-amber-500/35 bg-amber-500/15 text-amber-300",
+        dot: "bg-amber-400 pulse-dot",
+        bar: "bg-amber-500",
+      };
+    }
+
+    function renderMonitors() {
+      const container = document.getElementById("monitorList");
+      const q = searchQuery.trim().toLowerCase();
+
+      const filtered = monitorsCache.filter((m) => {
+        if (currentFilter === "UP" && (!m.is_active || m.status_terakhir !== "UP")) return false;
+        if (currentFilter === "DOWN" && (!m.is_active || m.status_terakhir !== "DOWN")) return false;
+        if (currentFilter === "PAUSED" && m.is_active) return false;
+        if (q && !m.nama.toLowerCase().includes(q) && !m.url.toLowerCase().includes(q)) return false;
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        container.innerHTML = `
+          <div class="glass rounded-2xl px-6 py-12 text-center">
+            <p class="text-sm font-medium text-slate-300">Tidak ada monitor yang cocok</p>
+            <p class="mt-1 text-xs text-slate-500">Coba ubah filter atau klik tombol "Tambah Monitor".</p>
+          </div>
+        `;
+        return;
+      }
+
+      container.innerHTML = filtered.map((m) => {
+        const meta = statusMeta(m);
+        const uptime = Math.max(0, Math.min(100, Number(m.uptime_persen ?? 0)));
+        const href = safeURL(m.url);
+        const codeText = m.http_code > 0 ? `HTTP ${m.http_code}` : "HTTP -";
+        const latText = m.last_checked_at ? `${m.response_time_ms} ms` : "-";
+
+        return `
+          <article class="glass rounded-2xl p-4 transition hover:border-slate-600/60 sm:p-5">
+            <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <span class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-wide ${meta.badge}">
+                    <span class="h-1.5 w-1.5 rounded-full ${meta.dot}"></span>
+                    ${meta.label}
+                  </span>
+                  <h3 class="truncate text-sm font-semibold text-white sm:text-base">${escapeHTML(m.nama)}</h3>
+                </div>
+                <a
+                  href="${escapeHTML(href)}"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="mt-1 inline-block max-w-full truncate text-xs text-sky-400/90 hover:text-sky-300 hover:underline"
+                >${escapeHTML(m.url)}</a>
+
+                <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-400">
+                  <span class="font-mono text-slate-300">${codeText}</span>
+                  <span class="font-mono font-semibold ${latencyColor(m.response_time_ms)}">${latText}</span>
+                  <span>Interval: <strong class="text-slate-300">${m.interval_detik}s</strong></span>
+                  <span>Cek terakhir: <strong class="text-slate-300">${formatTime(m.last_checked_at)}</strong></span>
+                </div>
+              </div>
+
+              <div class="flex flex-col gap-3 sm:flex-row sm:items-center lg:gap-5">
+                <!-- Uptime Bar -->
+                <div class="w-full sm:w-36">
+                  <div class="mb-1 flex items-center justify-between text-[11px]">
+                    <span class="text-slate-400">Uptime</span>
+                    <span class="font-semibold text-slate-200">${uptime.toFixed(2)}%</span>
+                  </div>
+                  <div class="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div class="h-full rounded-full transition-all ${meta.bar}" style="width: ${uptime}%"></div>
+                  </div>
+                </div>
+
+                <!-- Actions -->
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-action="check"
+                    data-id="${m.id}"
+                    class="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50"
+                  >Cek Sekarang</button>
+                  <button
+                    type="button"
+                    data-action="logs"
+                    data-id="${m.id}"
+                    class="rounded-lg border border-slate-700 bg-slate-800/70 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition hover:border-slate-500 hover:bg-slate-800"
+                  >Log</button>
+                  <button
+                    type="button"
+                    data-action="toggle"
+                    data-id="${m.id}"
+                    class="rounded-lg border border-slate-700 bg-slate-800/70 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition hover:border-amber-500/50 hover:text-amber-300"
+                  >${m.is_active ? "Jeda" : "Aktifkan"}</button>
+                  <button
+                    type="button"
+                    data-action="edit"
+                    data-id="${m.id}"
+                    class="rounded-lg border border-slate-700 bg-slate-800/70 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition hover:border-sky-500/50 hover:text-sky-300"
+                  >Edit</button>
+                  <button
+                    type="button"
+                    data-action="delete"
+                    data-id="${m.id}"
+                    class="rounded-lg border border-slate-700 bg-slate-800/70 px-2.5 py-1.5 text-[11px] font-medium text-rose-300 transition hover:border-rose-500/50 hover:bg-rose-500/15"
+                  >Hapus</button>
+                </div>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join("");
+    }
+
+    async function loadMonitors(showSpinner = false) {
+      const icon = document.getElementById("refreshIcon");
+      if (showSpinner) icon.classList.add("spin");
+      try {
+        const res = await fetch("/api/monitors");
+        if (!res.ok) throw new Error("Gagal memuat data dari server");
+        const payload = await res.json();
+        monitorsCache = payload.data || [];
+        renderSummary(payload.summary || {});
+        renderMonitors();
+      } catch (err) {
+        showToast(err.message || "Koneksi ke API bermasalah", "err");
+      } finally {
+        icon.classList.remove("spin");
+      }
+    }
+
+    function openFormModal(monitor = null) {
+      document.getElementById("formError").classList.add("hidden");
+      if (monitor) {
+        document.getElementById("formModalTitle").textContent = "Edit Monitor";
+        document.getElementById("inputId").value = monitor.id;
+        document.getElementById("inputNama").value = monitor.nama;
+        document.getElementById("inputURL").value = monitor.url;
+        document.getElementById("inputInterval").value = monitor.interval_detik;
+        document.getElementById("inputActive").value = monitor.is_active ? "true" : "false";
+      } else {
+        document.getElementById("formModalTitle").textContent = "Tambah Monitor Baru";
+        document.getElementById("inputId").value = "";
+        document.getElementById("inputNama").value = "";
+        document.getElementById("inputURL").value = "";
+        document.getElementById("inputInterval").value = "30";
+        document.getElementById("inputActive").value = "true";
+      }
+      const modal = document.getElementById("formModal");
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+      document.getElementById("inputNama").focus();
+    }
+
+    function closeFormModal() {
+      const modal = document.getElementById("formModal");
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+    }
+
+    async function handleFormSubmit(e) {
+      e.preventDefault();
+      const errBox = document.getElementById("formError");
+      const btn = document.getElementById("submitFormBtn");
+      errBox.classList.add("hidden");
+
+      const id = document.getElementById("inputId").value;
+      const body = {
+        nama: document.getElementById("inputNama").value.trim(),
+        url: document.getElementById("inputURL").value.trim(),
+        interval_detik: Number(document.getElementById("inputInterval").value),
+      };
+      if (id) {
+        body.is_active = document.getElementById("inputActive").value === "true";
+      }
+
+      btn.disabled = true;
+      try {
+        const res = await fetch(id ? `/api/monitors/${id}` : "/api/monitors", {
+          method: id ? "PUT" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          errBox.textContent = data.error || "Terjadi kesalahan saat menyimpan";
+          errBox.classList.remove("hidden");
+          return;
+        }
+        closeFormModal();
+        showToast(id ? "Monitor berhasil diperbarui" : "Monitor ditambahkan, mengecek status...");
+        await loadMonitors();
+        if (!id) {
+          setTimeout(() => loadMonitors(), 2500);
+        }
+      } catch {
+        errBox.textContent = "Tidak dapat terhubung ke server API";
+        errBox.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function checkNow(id, btn) {
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Mengecek...";
+      try {
+        const res = await fetch(`/api/monitors/${id}/check`, { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Gagal mengecek monitor");
+        if (data.status === "UP") {
+          showToast(`${data.nama}: UP (${data.http_code} | ${data.response_time_ms}ms)`);
+        } else {
+          showToast(`${data.nama}: DOWN (${data.error_message || "tidak merespons"})`, "err");
+        }
+        await loadMonitors();
+      } catch (err) {
+        showToast(err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    }
+
+    async function toggleMonitor(m) {
+      try {
+        const res = await fetch(`/api/monitors/${m.id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            nama: m.nama,
+            url: m.url,
+            interval_detik: m.interval_detik,
+            is_active: !m.is_active,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Gagal mengubah status");
+        showToast(!m.is_active ? `${m.nama} diaktifkan kembali` : `${m.nama} dijeda`);
+        await loadMonitors();
+      } catch (err) {
+        showToast(err.message, "err");
+      }
+    }
+
+    async function deleteMonitor(m) {
+      if (!confirm(`Hapus monitor "${m.nama}" beserta seluruh riwayat lognya?`)) return;
+      try {
+        const res = await fetch(`/api/monitors/${m.id}`, { method: "DELETE" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Gagal menghapus monitor");
+        showToast(`Monitor "${m.nama}" dihapus`);
+        await loadMonitors();
+      } catch (err) {
+        showToast(err.message, "err");
+      }
+    }
+
+    async function openLogsModal(m) {
+      document.getElementById("logsModalTitle").textContent = `Riwayat Log: ${m.nama}`;
+      document.getElementById("logsModalSubtitle").textContent = m.url;
+      document.getElementById("logsTableBody").innerHTML = `
+        <tr><td colspan="5" class="px-3 py-6 text-center text-slate-400">Memuat riwayat...</td></tr>
+      `;
+      document.getElementById("logsChartWrap").classList.add("hidden");
+
+      const modal = document.getElementById("logsModal");
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+
+      try {
+        const res = await fetch(`/api/monitors/${m.id}/logs`);
+        const payload = await res.json();
+        const logs = payload.data || [];
+
+        if (logs.length === 0) {
+          document.getElementById("logsTableBody").innerHTML = `
+            <tr><td colspan="5" class="px-3 py-6 text-center text-slate-500">Belum ada riwayat pengecekan.</td></tr>
+          `;
+          return;
+        }
+
+        // Chart dibalik agar urutan kiri -> kanan = lama -> baru
+        const chartLogs = [...logs].reverse();
+        const maxMs = Math.max(...chartLogs.map((l) => l.response_time_ms || 0), 1);
+        document.getElementById("logsMaxLatency").textContent = `Max: ${maxMs} ms`;
+        document.getElementById("logsChart").innerHTML = chartLogs.map((l) => {
+          const pct = Math.max(12, Math.round(((l.response_time_ms || 0) / maxMs) * 100));
+          const color = l.status === "UP" ? "bg-emerald-400/80 hover:bg-emerald-300" : "bg-rose-500 hover:bg-rose-400";
+          const tip = `${formatTime(l.checked_at)} • ${l.status} (${l.response_time_ms}ms)`;
+          return `<div class="flex-1 rounded-t ${color} transition" style="height: ${pct}%" title="${escapeHTML(tip)}"></div>`;
+        }).join("");
+        document.getElementById("logsChartWrap").classList.remove("hidden");
+
+        document.getElementById("logsTableBody").innerHTML = logs.map((l) => {
+          const badge = l.status === "UP"
+            ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+            : "bg-rose-500/15 text-rose-300 border-rose-500/30";
+          return `
+            <tr class="hover:bg-slate-800/40">
+              <td class="whitespace-nowrap px-3 py-2 text-slate-300">${formatTime(l.checked_at)}</td>
+              <td class="px-3 py-2">
+                <span class="rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badge}">${escapeHTML(l.status)}</span>
+              </td>
+              <td class="px-3 py-2 font-mono text-slate-300">${l.http_code > 0 ? l.http_code : "-"}</td>
+              <td class="px-3 py-2 font-mono ${latencyColor(l.response_time_ms)}">${l.response_time_ms} ms</td>
+              <td class="max-w-[200px] truncate px-3 py-2 text-slate-400" title="${escapeHTML(l.error_message)}">
+                ${l.error_message ? escapeHTML(l.error_message) : "OK"}
+              </td>
+            </tr>
+          `;
+        }).join("");
+      } catch {
+        document.getElementById("logsTableBody").innerHTML = `
+          <tr><td colspan="5" class="px-3 py-6 text-center text-rose-400">Gagal memuat riwayat log.</td></tr>
+        `;
+      }
+    }
+
+    function closeLogsModal() {
+      const modal = document.getElementById("logsModal");
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+    }
+
+    // Event Listeners
+    document.getElementById("addMonitorBtn").addEventListener("click", () => openFormModal());
+    document.getElementById("closeFormModal").addEventListener("click", closeFormModal);
+    document.getElementById("cancelFormBtn").addEventListener("click", closeFormModal);
+    document.getElementById("closeLogsModal").addEventListener("click", closeLogsModal);
+    document.getElementById("monitorForm").addEventListener("submit", handleFormSubmit);
+
+    document.getElementById("formModal").addEventListener("click", (e) => {
+      if (e.target.id === "formModal") closeFormModal();
+    });
+    document.getElementById("logsModal").addEventListener("click", (e) => {
+      if (e.target.id === "logsModal") closeLogsModal();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        closeFormModal();
+        closeLogsModal();
+      }
+    });
+
+    document.getElementById("refreshNowBtn").addEventListener("click", () => {
+      countdown = AUTO_REFRESH_SECONDS;
+      loadMonitors(true);
+    });
+
+    document.getElementById("autoRefreshBtn").addEventListener("click", () => {
+      autoRefreshOn = !autoRefreshOn;
+      countdown = AUTO_REFRESH_SECONDS;
+      document.getElementById("autoDot").className = autoRefreshOn
+        ? "h-2 w-2 rounded-full bg-emerald-400 pulse-dot"
+        : "h-2 w-2 rounded-full bg-slate-500";
+      document.getElementById("autoText").textContent = autoRefreshOn ? `Auto: ${countdown}s` : "Auto: Off";
+    });
+
+    document.getElementById("filterTabs").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-filter]");
+      if (!btn) return;
+      currentFilter = btn.dataset.filter;
+      document.querySelectorAll(".filter-tab").forEach((t) => {
+        t.className = "filter-tab rounded-lg px-3 py-1.5 text-xs font-medium text-slate-400 transition hover:text-white";
+      });
+      btn.className = "filter-tab rounded-lg bg-slate-700 px-3 py-1.5 text-xs font-semibold text-white transition";
+      renderMonitors();
+    });
+
+    document.getElementById("searchInput").addEventListener("input", (e) => {
+      searchQuery = e.target.value;
+      renderMonitors();
+    });
+
+    // Event delegation untuk semua tombol aksi pada kartu monitor
+    document.getElementById("monitorList").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-action]");
+      if (!btn) return;
+      const id = Number(btn.dataset.id);
+      const monitor = monitorsCache.find((x) => x.id === id);
+      if (!monitor) return;
+
+      const action = btn.dataset.action;
+      if (action === "check") checkNow(id, btn);
+      else if (action === "logs") openLogsModal(monitor);
+      else if (action === "toggle") toggleMonitor(monitor);
+      else if (action === "edit") openFormModal(monitor);
+      else if (action === "delete") deleteMonitor(monitor);
+    });
+
+    // Auto-refresh loop
+    setInterval(() => {
+      if (!autoRefreshOn) return;
+      countdown--;
+      if (countdown <= 0) {
+        countdown = AUTO_REFRESH_SECONDS;
+        loadMonitors();
+      }
+      document.getElementById("autoText").textContent = `Auto: ${countdown}s`;
+    }, 1000);
+
+    // Load awal
+    loadMonitors(true);
+  </script>
+</body>
+</html>

@@ -1,0 +1,187 @@
+package monitor
+
+import (
+	"database/sql"
+	"fmt"
+	"log"
+	"net/http"
+	"time"
+	"uptime-monitor/config"
+	"uptime-monitor/models"
+)
+
+type CheckResult struct {
+	MonitorID      int    `json:"monitor_id"`
+	Nama           string `json:"nama"`
+	Status         string `json:"status"`
+	HTTPCode       int    `json:"http_code"`
+	ResponseTimeMs int    `json:"response_time_ms"`
+	ErrorMessage   string `json:"error_message"`
+}
+
+// Timeout 10 detik wajib agar Goroutine tidak macet selamanya jika target hang
+var httpClient = &http.Client{
+	Timeout: 10 * time.Second,
+}
+
+// CheckOne melakukan HTTP GET ke satu target dan mengukur response time
+func CheckOne(m models.Monitor) CheckResult {
+	res := CheckResult{
+		MonitorID: m.ID,
+		Nama:      m.Nama,
+		Status:    "DOWN",
+	}
+
+	req, err := http.NewRequest(http.MethodGet, m.URL, nil)
+	if err != nil {
+		res.ErrorMessage = truncateMsg(err.Error())
+		return res
+	}
+	req.Header.Set("User-Agent", "GoUptimeMonitor/1.0")
+
+	start := time.Now()
+	resp, err := httpClient.Do(req)
+	res.ResponseTimeMs = int(time.Since(start).Milliseconds())
+
+	if err != nil {
+		res.ErrorMessage = truncateMsg(err.Error())
+		return res
+	}
+	defer resp.Body.Close()
+
+	res.HTTPCode = resp.StatusCode
+	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+		res.Status = "UP"
+	} else {
+		res.ErrorMessage = fmt.Sprintf("HTTP status %d", resp.StatusCode)
+	}
+
+	return res
+}
+
+// SaveResult menyimpan riwayat ke check_logs dan memperbarui status terakhir di monitors
+func SaveResult(res CheckResult) {
+	errMsg := sql.NullString{
+		String: res.ErrorMessage,
+		Valid:  res.ErrorMessage != "",
+	}
+
+	_, err := config.DB.Exec(
+		`INSERT INTO check_logs (monitor_id, status, http_code, response_time_ms, error_message)
+		 VALUES (?, ?, ?, ?, ?)`,
+		res.MonitorID, res.Status, res.HTTPCode, res.ResponseTimeMs, errMsg,
+	)
+	if err != nil {
+		log.Printf("[CHECKER] Gagal menyimpan log monitor %d: %v", res.MonitorID, err)
+	}
+
+	_, err = config.DB.Exec(
+		`UPDATE monitors
+		 SET status_terakhir = ?, http_code = ?, response_time_ms = ?, last_checked_at = NOW()
+		 WHERE id = ?`,
+		res.Status, res.HTTPCode, res.ResponseTimeMs, res.MonitorID,
+	)
+	if err != nil {
+		log.Printf("[CHECKER] Gagal memperbarui monitor %d: %v", res.MonitorID, err)
+	}
+
+	log.Printf("[CHECKER] %s -> %s (%d | %dms)", res.Nama, res.Status, res.HTTPCode, res.ResponseTimeMs)
+}
+
+// CheckNow menjalankan pengecekan langsung untuk 1 monitor (dipakai saat tambah baru / tombol cek)
+func CheckNow(monitorID int) (*CheckResult, error) {
+	var m models.Monitor
+	err := config.DB.QueryRow(
+		"SELECT id, nama, url, interval_detik, is_active FROM monitors WHERE id = ?",
+		monitorID,
+	).Scan(&m.ID, &m.Nama, &m.URL, &m.IntervalDetik, &m.IsActive)
+	if err != nil {
+		return nil, err
+	}
+
+	res := CheckOne(m)
+	SaveResult(res)
+	return &res, nil
+}
+
+// Start menjalankan background scheduler dengan Goroutine dan Channel
+func Start() {
+	log.Println("[CHECKER] Background monitor dimulai...")
+
+	results := make(chan CheckResult, 100)
+
+	// Consumer goroutine: menerima hasil dari Channel dan menyimpan ke MySQL
+	go func() {
+		for res := range results {
+			SaveResult(res)
+		}
+	}()
+
+	lastRun := make(map[int]time.Time)
+
+	// Pengecekan pertama langsung dijalankan saat server menyala
+	runDueChecks(lastRun, results)
+
+	// Scheduler mengecek tiap 5 detik target mana yang sudah jatuh tempo
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		runDueChecks(lastRun, results)
+	}
+}
+
+func runDueChecks(lastRun map[int]time.Time, results chan<- CheckResult) {
+	rows, err := config.DB.Query(
+		"SELECT id, nama, url, interval_detik, is_active FROM monitors WHERE is_active = 1",
+	)
+	if err != nil {
+		log.Printf("[CHECKER] Gagal membaca daftar monitor: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	active := []models.Monitor{}
+	activeIDs := make(map[int]bool)
+
+	for rows.Next() {
+		var m models.Monitor
+		if err := rows.Scan(&m.ID, &m.Nama, &m.URL, &m.IntervalDetik, &m.IsActive); err != nil {
+			log.Printf("[CHECKER] Gagal membaca baris monitor: %v", err)
+			continue
+		}
+		active = append(active, m)
+		activeIDs[m.ID] = true
+	}
+
+	if err := rows.Err(); err != nil {
+		log.Printf("[CHECKER] Error membaca baris monitor: %v", err)
+		return
+	}
+
+	// Bersihkan cache untuk monitor yang sudah dihapus atau dijeda
+	for id := range lastRun {
+		if !activeIDs[id] {
+			delete(lastRun, id)
+		}
+	}
+
+	for _, m := range active {
+		last, pernah := lastRun[m.ID]
+		if !pernah || time.Since(last) >= time.Duration(m.IntervalDetik)*time.Second {
+			lastRun[m.ID] = time.Now()
+
+			// Luncurkan 1 Goroutine per target secara paralel
+			go func(target models.Monitor) {
+				results <- CheckOne(target)
+			}(m)
+		}
+	}
+}
+
+func truncateMsg(msg string) string {
+	if len(msg) > 250 {
+		return msg[:250]
+	}
+	return msg
+}
