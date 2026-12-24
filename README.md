@@ -1,4 +1,5 @@
 # Uptime & API Monitor
+[![Go CI](https://github.com/khoirulumam12/uptime-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/khoirulumam12/uptime-monitor/actions/workflows/ci.yml)
 
 Aplikasi web pemantau status website dan endpoint REST API berbasis **Go (Gin)**, **MySQL**, dan **Goroutine** background worker. Setiap target dicek secara paralel sesuai intervalnya, dicatat ke database untuk perhitungan persentase uptime, dilengkapi **notifikasi Telegram otomatis** saat status berubah, dan ditampilkan pada halaman Status Page responsif.
 
