@@ -4,12 +4,11 @@ services:
     container_name: uptime-mysql
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-rootpassword}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?DB_ROOT_PASSWORD wajib diisi di .env}
       MYSQL_DATABASE: ${DB_NAME:-db_uptime_monitor}
       TZ: Asia/Jakarta
-    # Port host 3307 dipakai agar tidak bentrok dengan MySQL XAMPP di 3306
     ports:
-      - "3307:3306"
+      - "127.0.0.1:3307:3306"
     volumes:
       - mysql_data:/var/lib/mysql
       - ./database.sql:/docker-entrypoint-initdb.d/database.sql:ro
@@ -28,7 +27,7 @@ services:
       db:
         condition: service_healthy
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       APP_ADDR: ":8080"
       GIN_MODE: release
@@ -36,10 +35,11 @@ services:
       DB_HOST: db
       DB_PORT: "3306"
       DB_USER: root
-      DB_PASS: ${DB_ROOT_PASSWORD:-rootpassword}
+      DB_PASS: ${DB_ROOT_PASSWORD:?DB_ROOT_PASSWORD wajib diisi di .env}
       DB_NAME: ${DB_NAME:-db_uptime_monitor}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
 
 volumes:
   mysql_data:
